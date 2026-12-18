@@ -1,4 +1,4 @@
-"""Search, incident links and CSV downloads in the dashboard incident queue."""
+"""Search, keyboard navigation, incident links and CSV downloads in the dashboard queue."""
 from __future__ import annotations
 
 import csv
@@ -75,6 +75,8 @@ def test_dashboard_has_accessible_search_box_and_print_hide():
     print_block = html[html.index("@media print{"):]
     print_block = print_block[:print_block.index("</style>")]
     assert ".search-wrap{display:none}" in print_block
+    assert "<kbd>j</kbd>" in html[search_pos:list_pos]
+    assert ".shortcuts{display:none}" in print_block
     search_wrap = html[search_pos:html.index("</div>", search_pos)]
     assert 'id="download" disabled>Download CSV</button>' in search_wrap
     assert "No incidents match." in html
@@ -104,7 +106,8 @@ function makeEl(id) {
     addEventListener(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); },
     querySelectorAll() { return []; },
     querySelector() { return { textContent: '' }; },
-    scrollIntoView() {},
+    focus() { document.activeElement = this; },
+    scrollIntoView() { scrolled = true; },
   };
 }
 const els = {
@@ -124,15 +127,24 @@ const tabBtns = ['escalate', 'fixed', 'benign', 'open', 'all'].map(t => {
   b.dataset = { tab: t };
   return b;
 });
+// Rebuild the button stubs when list() replaces the displayed rows.
+let buttons = [];
+els.list.contains = target => target === els.list || buttons.includes(target);
+els.list.querySelectorAll = () => {
+  buttons = Array.from(els.list.innerHTML.matchAll(/data-i="([0-9]+)" aria-current="(true|false)"/g),
+    ([, i, current]) => ({ ...makeEl('item'), dataset: { i }, current: current === 'true' }));
+  return buttons;
+};
 global.document = {
+  body: makeEl('body'),
   getElementById: id => els[id] || makeEl(id),
-  querySelectorAll: sel => sel === '[data-tab]' ? tabBtns : [],
+  querySelectorAll: sel => sel === '[data-tab]' ? tabBtns : sel === '#list .item' ? buttons : [],
+  querySelector: sel => sel === '.item[aria-current="true"]' ? buttons.find(b => b.current) : null,
 };
 const location = new URL('file:///report/dashboard.html' + %s);
 const history = { replaceState(state, title, url) { location.href = url; } };
 const events = {};
 let scrolled = false;
-document.querySelector = () => ({scrollIntoView() { scrolled = true; }});
 global.window = { location, history, addEventListener(name, fn) { events[name] = fn; },
                   matchMedia: () => ({ matches: false }) };
 %s
@@ -140,6 +152,11 @@ function visibleItems() {
   return (els.list.innerHTML.match(/class="item"/g) || []).length;
 }
 function assert(cond, msg) { if (!cond) throw new Error(msg); }
+function press(key, target = document.body, options = {}) {
+  let prevented = false;
+  events.keydown?.({key, target, ...options, preventDefault() { prevented = true; }});
+  return prevented;
+}
 """ % (json.dumps(data_json), json.dumps(fragment), js_code)
 
     proc = subprocess.run(["node", "-e", harness + checks], capture_output=True, text=True, check=False)
@@ -179,6 +196,75 @@ assert(visibleItems() === 1, 'problem filter in all tab');
 els.search.listeners.keydown[0]({ key: 'Escape' });
 assert(els.search.value === '', 'escape cleared value');
 assert(visibleItems() === 3, 'all 3 restored after clear');
+""")
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not available")
+def test_shortcuts_follow_visible_rows_and_focus_the_open_incident():
+    fixed, duplicate, mix = _sample_incidents()
+    _run_dashboard("""
+els.search.value = '2026-11';
+els.search.listeners.input[0]();
+assert(visibleItems() === 2, 'only November incidents in Needs you');
+function check(key, i) {
+  scrolled = false;
+  assert(press(key), 'handled ' + key);
+  const current = buttons.find(b => b.current);
+  assert(current.dataset.i === String(i) && location.hash === '#incident=' + i, 'selected ' + i);
+  assert(document.activeElement === current && scrolled, 'visible focus on ' + i);
+  assert(els.detail.innerHTML.includes('<h2>' + fmtDate(inc[i].partition) + '</h2>'), 'opened ' + i);
+}
+check('j', 3);
+check('ArrowDown', 3);
+check('k', 0);
+check('ArrowDown', 3);
+check('ArrowUp', 0);
+buttons[1].onclick({detail: 0});
+assert(document.activeElement === buttons[1] && buttons[1].current, 'keyboard activation retains focus');
+els.search.value = 'duplicate';
+els.search.listeners.input[0]();
+check('k', 0);
+els.search.value = 'no-match';
+els.search.listeners.input[0]();
+assert(!press('j') && location.hash === '#incident=0', 'empty results leave selection alone');
+els.search.focus();
+focusIncident();
+assert(document.activeElement === els.search, 'no row to focus');
+""", incidents=[duplicate, dict(fixed, partition="2026-11-24"), dict(mix, partition="2026-12-01"), mix])
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not available")
+def test_arrows_leave_detail_scrolling_and_shift_selection_alone():
+    _run_dashboard("""
+const detailButton = els.detail.querySelector('.copy-link');
+detailButton.tagName = 'BUTTON';
+for (const key of ['ArrowDown', 'ArrowUp']) {
+  assert(!press(key, detailButton), 'scroll the detail panel');
+  assert(!press(key, document.body, {shiftKey:true}), 'extend selection on page');
+  assert(!press(key, buttons[0], {shiftKey:true}), 'extend selection in list');
+}
+assert(buttons[0].current && location.hash === '', 'same incident');
+assert(press('j', detailButton) && buttons[1].current, 'j still works from detail');
+assert(press('ArrowUp', buttons[1]) && buttons[0].current, 'arrow works inside the list');
+""")
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not available")
+def test_shortcuts_focus_search_and_leave_typing_and_modifiers_alone():
+    _run_dashboard("""
+assert(press('/') && document.activeElement === els.search && els.search.value === '', 'focus search');
+els.search.tagName = 'INPUT';
+els.search.value = 'duplicate';
+const keys = ['j', 'k', 'ArrowDown', 'ArrowUp', '/'];
+for (const key of keys) {
+  for (const field of [els.search, {tagName:'TEXTAREA'}, {tagName:'SELECT'}, {isContentEditable:true}])
+    assert(!press(key, field), 'typing ' + key);
+}
+for (const flag of ['ctrlKey', 'altKey', 'metaKey', 'isComposing', 'defaultPrevented']) {
+  for (const key of keys) assert(!press(key, {}, {[flag]:true}), flag + ' with ' + key);
+  els.search.listeners.keydown[0]({key:'Escape', [flag]:true});
+}
+assert(els.search.value === 'duplicate' && location.hash === '', 'search and selection unchanged');
 """)
 
 
