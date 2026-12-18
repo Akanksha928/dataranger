@@ -20,6 +20,7 @@ import pandas as pd
 from ._file_formats import INPUT_FORMATS
 from .bench.inject import Case
 from .bench.tables import Instance
+from .connectors import sql
 from .repair import fixes as F
 from .repair.agent import run
 from .repair.gate import select
@@ -249,11 +250,61 @@ def _quoted(name: str) -> str:
     return ".".join('"' + part.replace('"', '""') + '"' for part in name.split("."))
 
 
-def from_duckdb(db: str, table: str, ref_table: str, manifest_table: str) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+def _quoted_ident(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _is_pushdown_date_type(col_type: str) -> bool:
+    t = col_type.upper()
+    return t in ("DATE", "TIMESTAMP", "TIMESTAMPTZ") or t.startswith(("TIMESTAMP ", "TIMESTAMP_"))
+
+
+def _can_pushdown(
+    con: duckdb.DuckDBPyConnection,
+    sources: list[tuple[str, list]],
+    date_col: str,
+) -> bool:
+    """True only when every source has *date_col* with a native DATE or TIMESTAMP type."""
+    for source_sql, params in sources:
+        desc = con.execute(f"select * from {source_sql} limit 0", params).description
+        cols = {d[0]: str(d[1]).upper() for d in desc}
+        col_type = cols.get(date_col)
+        if col_type is None or not _is_pushdown_date_type(col_type):
+            return False
+    return True
+
+
+def _read_source(
+    con: duckdb.DuckDBPyConnection,
+    source_sql: str,
+    params: list,
+    date_col: str,
+    since: date | None,
+) -> pd.DataFrame:
+    if since is not None:
+        return con.execute(f"select * from {source_sql} where {_quoted_ident(date_col)} >= ?", [*params, since]).df()
+    return con.execute(f"select * from {source_sql}", params).df()
+
+
+def from_duckdb(
+    db: str,
+    table: str,
+    ref_table: str,
+    manifest_table: str,
+    days: int | None = None,
+    date_col: str = "txn_date",
+    today: date | None = None,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    since = sql.cutoff(days, today)
     con = duckdb.connect(db, read_only=True)
     try:
-        return (con.execute(f'select * from {_quoted(table)}').df(), con.execute(f'select * from {_quoted(ref_table)}').df(),
-                con.execute(f'select * from {_quoted(manifest_table)}').df())
+        facts_sql, man_sql = _quoted(table), _quoted(manifest_table)
+        push = since if (since is not None and _can_pushdown(con, [(facts_sql, []), (man_sql, [])], date_col)) else None
+        return (
+            _read_source(con, facts_sql, [], date_col, push),
+            con.execute(f"select * from {_quoted(ref_table)}").df(),
+            _read_source(con, man_sql, [], date_col, push),
+        )
     finally:
         con.close()
 
@@ -276,7 +327,14 @@ def _reader_for(path: str) -> str:
     raise ValueError(f"unsupported file type for {path!r}: expected {INPUT_FORMATS}")
 
 
-def from_files(facts: str, refs: str, manifest: str) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+def from_files(
+    facts: str,
+    refs: str,
+    manifest: str,
+    days: int | None = None,
+    date_col: str = "txn_date",
+    today: date | None = None,
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Read facts, refs and manifest straight from CSV, Parquet or JSON Lines files.
 
     Mirrors from_duckdb for people who export a few files before they have a
@@ -285,11 +343,19 @@ def from_files(facts: str, refs: str, manifest: str) -> tuple[pd.DataFrame, pd.D
     .jsonl/.ndjson through ``read_ndjson_auto``. CSV, TSV and JSON Lines files
     can also end in .gz or .zst (for example payments.csv.zst).
     """
+    since = sql.cutoff(days, today)
     con = duckdb.connect()
     try:
-        def one(path: str) -> pd.DataFrame:
-            return con.execute(f"select * from {_reader_for(path)}(?)", [path]).df()
-
-        return one(facts), one(refs), one(manifest)
+        facts_sql, refs_sql, man_sql = (f"{_reader_for(p)}(?)" for p in (facts, refs, manifest))
+        push = (
+            since
+            if (since is not None and _can_pushdown(con, [(facts_sql, [facts]), (man_sql, [manifest])], date_col))
+            else None
+        )
+        return (
+            _read_source(con, facts_sql, [facts], date_col, push),
+            con.execute(f"select * from {refs_sql}", [refs]).df(),
+            _read_source(con, man_sql, [manifest], date_col, push),
+        )
     finally:
         con.close()

@@ -428,7 +428,8 @@ def main(argv=None):
                     parser.error(f"patrol: missing {', '.join(missing)} for the {source} source")
                 table = args.table
                 if args.db:
-                    facts, refs, man = from_duckdb(args.db, args.table, args.ref_table, args.manifest_table)
+                    facts, refs, man = from_duckdb(args.db, args.table, args.ref_table, args.manifest_table,
+                                                   args.days, mp.date)
                     facts, man = sql.filter_days(facts, man, mp, args.days)
                 elif args.postgres is not None:
                     from .connectors.postgres import from_postgres
@@ -451,7 +452,8 @@ def main(argv=None):
                 missing = [n for n, v in zip(("--facts-file", "--ref-file", "--manifest-file"), file_given) if not v]
                 if missing:
                     parser.error(f"patrol: missing {', '.join(missing)} for the file source")
-                facts, refs, man = from_files(args.facts_file, args.ref_file, args.manifest_file)
+                facts, refs, man = from_files(args.facts_file, args.ref_file, args.manifest_file,
+                                              args.days, mp.date)
                 facts, man = sql.filter_days(facts, man, mp, args.days)
                 table = args.table or Path(args.facts_file).stem
         except ValueError as e:
