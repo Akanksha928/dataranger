@@ -17,6 +17,7 @@ from pathlib import Path
 import duckdb
 import pandas as pd
 
+from ._excel import is_workbook, read_sheet
 from ._file_formats import INPUT_FORMATS
 from .bench.inject import Case
 from .bench.tables import Instance
@@ -65,6 +66,18 @@ class Mapping:
         if self.category:
             required.append((self.category, "--category"))
         self._require_columns(df, required, "facts table")
+        amount = df[self.amount]
+        # An object column is not evidence of text: a column of Decimal amounts and an
+        # entirely empty column are both object columns, and both are read as numbers
+        # today. Refuse the column only when a value that is actually text is in it.
+        if pd.api.types.is_object_dtype(amount) or pd.api.types.is_string_dtype(amount):
+            text = next((v for v in amount if isinstance(v, str) and v.strip()), None)
+            if text is not None:
+                raise SystemExit(
+                    f"facts table column {self.amount!r} holds text, not numbers"
+                    f" (first value {text!r})"
+                    ": store amounts as numbers, or convert the column before patrol"
+                )
 
     def validate_refs(self, df: pd.DataFrame) -> None:
         self._require_columns(df, [(self.ref_key, "--ref-key")], "reference table")
@@ -324,7 +337,21 @@ def _reader_for(path: str) -> str:
         return "read_ndjson_auto"
     if suffix in (".parquet", ".pq") and not compressed:
         return "read_parquet"
+    if suffix == ".xls":
+        raise ValueError(f"{path!r} is the old binary .xls format: save it as .xlsx and pass that")
     raise ValueError(f"unsupported file type for {path!r}: expected {INPUT_FORMATS}")
+
+
+def _file_source(con: duckdb.DuckDBPyConnection, path: str, sheet: str | None, alias: str) -> tuple[str, list]:
+    """SQL for one file input, and its parameters.
+
+    A workbook has no DuckDB reader function, so it is read here and registered on the connection
+    under `alias`; everything downstream then treats it like any other relation.
+    """
+    if is_workbook(path):
+        con.register(alias, read_sheet(path, sheet))
+        return _quoted(alias), []
+    return f"{_reader_for(path)}(?)", [path]
 
 
 def from_files(
@@ -334,6 +361,7 @@ def from_files(
     days: int | None = None,
     date_col: str = "txn_date",
     today: date | None = None,
+    sheet: str | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Read facts, refs and manifest straight from CSV, Parquet or JSON Lines files.
 
@@ -341,21 +369,31 @@ def from_files(
     database to point at. The reader follows the extension: .csv/.tsv go through
     DuckDB's ``read_csv_auto``, .parquet/.pq through ``read_parquet``, and
     .jsonl/.ndjson through ``read_ndjson_auto``. CSV, TSV and JSON Lines files
-    can also end in .gz or .zst (for example payments.csv.zst).
+    can also end in .gz or .zst (for example payments.csv.zst). An .xlsx workbook is read with the
+    optional `excel` extra, the first sheet unless `sheet` names another.
     """
+    if sheet is not None and not any(is_workbook(p) for p in (facts, refs, manifest)):
+        # A worksheet name with no workbook behind it used to be dropped in silence, which reads as
+        # "the flag did nothing" rather than "there was nothing to apply it to".
+        raise ValueError(
+            f"--sheet {sheet!r} names a worksheet, but none of --facts-file, --ref-file or "
+            "--manifest-file is an .xlsx workbook"
+        )
     since = sql.cutoff(days, today)
     con = duckdb.connect()
     try:
-        facts_sql, refs_sql, man_sql = (f"{_reader_for(p)}(?)" for p in (facts, refs, manifest))
+        facts_sql, facts_params = _file_source(con, facts, sheet, "dataranger_facts")
+        refs_sql, refs_params = _file_source(con, refs, sheet, "dataranger_refs")
+        man_sql, man_params = _file_source(con, manifest, sheet, "dataranger_manifest")
         push = (
             since
-            if (since is not None and _can_pushdown(con, [(facts_sql, [facts]), (man_sql, [manifest])], date_col))
+            if (since is not None and _can_pushdown(con, [(facts_sql, facts_params), (man_sql, man_params)], date_col))
             else None
         )
         return (
-            _read_source(con, facts_sql, [facts], date_col, push),
-            con.execute(f"select * from {refs_sql}", [refs]).df(),
-            _read_source(con, man_sql, [manifest], date_col, push),
+            _read_source(con, facts_sql, facts_params, date_col, push),
+            con.execute(f"select * from {refs_sql}", refs_params).df(),
+            _read_source(con, man_sql, man_params, date_col, push),
         )
     finally:
         con.close()
