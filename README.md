@@ -48,7 +48,7 @@ To copy: `pip install dataranger && dataranger demo`
 The demo patrols a sample payments table with planted problems and writes a report you open in a browser. It runs locally in a few seconds, with no account or API key. Add `--open` to have it open the dashboard for you when it finishes.
 
 <p align="center">
-  <picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/akshaysharma1088/dataranger/main/docs/assets/readme/works-dark.svg?v=4"><img src="https://raw.githubusercontent.com/akshaysharma1088/dataranger/main/docs/assets/readme/works.svg?v=4" width="100%" alt="Works with Snowflake, Postgres, dbt, DuckDB, CSV and Parquet files, GitHub Actions and MCP"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/akshaysharma1088/dataranger/main/docs/assets/readme/works-dark.svg?v=5"><img src="https://raw.githubusercontent.com/akshaysharma1088/dataranger/main/docs/assets/readme/works.svg?v=5" width="100%" alt="Works with Snowflake, Postgres, MySQL and MariaDB, dbt, DuckDB, CSV and Parquet files, GitHub Actions and MCP"></picture>
 </p>
 
 ![Installing DataRanger, running the demo, and opening a fixed incident in the report](https://raw.githubusercontent.com/akshaysharma1088/dataranger/main/docs/assets/demo.gif?v=4)
@@ -346,7 +346,7 @@ safe to apply without waking anyone up.
   <img src="https://raw.githubusercontent.com/akshaysharma1088/dataranger/main/docs/assets/runs-where-your-data-lives.jpg?v=4" alt="DataRanger reads from Snowflake, dbt models, DuckDB and files, and runs from the command line, a GitHub Action or an AI agent" width="820">
 </p>
 
-DataRanger reads from Snowflake, Postgres, dbt models, DuckDB and files, and runs from the command line, a GitHub Action or an AI agent. Whatever the source, a patrol is three `SELECT` statements: nothing is written back.
+DataRanger reads from Snowflake, Postgres, MySQL and MariaDB, dbt models, DuckDB and files, and runs from the command line, a GitHub Action or an AI agent. Whatever the source, a patrol is three `SELECT` statements: nothing is written back.
 
 To run it on a schedule, see the [GitHub Actions example](examples/scheduled/README.md) and the [Airflow DAG example](examples/airflow/README.md).
 
@@ -354,7 +354,7 @@ To run it on a schedule, see the [GitHub Actions example](examples/scheduled/REA
 <details>
 <summary><b>Snowflake</b> &nbsp;·&nbsp; read-only, three SELECT statements</summary>
 
-<img src="https://raw.githubusercontent.com/akshaysharma1088/dataranger/main/docs/assets/readme/code/c12.svg?v=4" alt="Terminal, bash: pip install 'dataranger[snowflake]'">
+<img src="https://raw.githubusercontent.com/akshaysharma1088/dataranger/main/docs/assets/readme/code/c12.svg?v=5" alt="Terminal, bash: pip install 'dataranger[snowflake]'">
 
 <details><summary>Copy as text</summary>
 
@@ -381,7 +381,7 @@ Column names are matched without regard to case, so `--key payment_id` finds `PA
 <details>
 <summary><b>Postgres</b> &nbsp;·&nbsp; read-only, same patrol</summary>
 
-<img src="https://raw.githubusercontent.com/akshaysharma1088/dataranger/main/docs/assets/readme/code/c13.svg?v=4" alt="Terminal, bash: pip install 'dataranger[postgres]'">
+<img src="https://raw.githubusercontent.com/akshaysharma1088/dataranger/main/docs/assets/readme/code/c13.svg?v=5" alt="Terminal, bash: pip install 'dataranger[postgres]'">
 
 <details><summary>Copy as text</summary>
 
@@ -400,6 +400,29 @@ The DSN comes from an environment variable, never from a flag, so a password doe
 The session is opened with `default_transaction_read_only=on`, so a write is refused by the server even for a superuser. DataRanger runs three `SELECT` statements and nothing else, selects only the mapped columns, and pushes `--days` into the facts and control-totals queries, so a partitioned table is read only for the window. Table names may be qualified, such as `public.transactions`.
 
 One difference from the other sources: Postgres has no comment-based metadata reader here, so the metadata check that `--db` and `--snowflake` run is skipped on this path.
+
+</details>
+
+<details>
+<summary><b>MySQL and MariaDB</b> &nbsp;·&nbsp; read-only, same patrol</summary>
+
+<img src="https://raw.githubusercontent.com/akshaysharma1088/dataranger/main/docs/assets/readme/code/c21.svg?v=4" alt="Terminal, bash: pip install 'dataranger[mysql]'">
+
+<details><summary>Copy as text</summary>
+
+```bash
+pip install "dataranger[mysql]"
+export DATARANGER_MYSQL_URL="mysql://ranger:password@localhost:3306/shop"
+dataranger patrol --mysql --table transactions --ref-table customers \
+    --manifest-table control_totals --key txn_id --reference customer_id \
+    --date txn_date --segment channel --amount amount --days 45
+```
+
+</details>
+
+One source covers both servers: PyMySQL talks to MySQL and MariaDB alike, and the URL may start with `mysql://` or `mariadb://`. As with Postgres, the URL comes from an environment variable, never from a flag; `--mysql PATROL_MYSQL` reads the variable named there instead of `DATARANGER_MYSQL_URL`, and the password is scrubbed from errors.
+
+The session runs `SET SESSION TRANSACTION READ ONLY` before the first query, so a write is refused by the server even for `root`. DataRanger runs three `SELECT` statements and nothing else, writes every name in backticks, and pushes `--days` into the facts and control-totals queries. As on the Postgres path, the metadata check is skipped. See [docs/mysql.md](docs/mysql.md).
 
 </details>
 
@@ -429,7 +452,7 @@ models:
 
 </details>
 
-<img src="https://raw.githubusercontent.com/akshaysharma1088/dataranger/main/docs/assets/readme/code/c15.svg?v=4" alt="Terminal, bash: pip install 'dataranger[dbt]'        # add the snowflake, postgres or ">
+<img src="https://raw.githubusercontent.com/akshaysharma1088/dataranger/main/docs/assets/readme/code/c15.svg?v=5" alt="Terminal, bash: pip install 'dataranger[dbt]'        # add the snowflake, postgres or ">
 
 <details><summary>Copy as text</summary>
 
